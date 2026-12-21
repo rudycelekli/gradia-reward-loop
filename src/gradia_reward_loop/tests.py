@@ -196,6 +196,17 @@ def main() -> int:
         ragged = True
     check("GRPO advantages reject a ragged group size", ragged)
 
+    flat = group_relative_advantages([2.0, 2.0, -3.0, -3.0], 2)
+    check("GRPO constant groups produce finite zero advantages",
+          bool(np.isfinite(flat).all()) and bool(np.allclose(flat, 0.0)))
+    mixed = group_relative_advantages([2.0, 2.0, 1.0, 5.0], 2)
+    check("GRPO constant groups leave neighboring advantages intact",
+          bool(np.allclose(mixed, [0.0, 0.0, -1.0, 1.0])))
+    original = group_relative_advantages([0.0, 1.0, 5.0, 8.0], 2)
+    shifted = group_relative_advantages([7.0, 8.0, 2.0, 5.0], 2)
+    check("GRPO advantages are invariant to per-group reward offsets",
+          bool(np.allclose(original, shifted)))
+
     monitor = GoodhartMonitor("test")
     monitor.record(0.5, 0.25, step=7)
     check("Goodhart monitor preserves exact evaluation steps", monitor.report.step_curve == [7])
