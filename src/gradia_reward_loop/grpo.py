@@ -67,6 +67,56 @@ def _canonical_digest(value) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _generation_mask(ids, prompt_mask, eos_token_id):
+    """Keep the prompt mask and generated tokens through the first EOS, inclusive.
+
+    Apply before padding across chunks. A sampled pad ID need not be a stop
+    token, and a stop ID may double as padding after generation finishes.
+    """
+    plen = prompt_mask.shape[1]
+    mask = ids.new_ones(ids.shape)
+    mask[:, :plen] = prompt_mask
+    if eos_token_id is not None:
+        stops = [eos_token_id] if isinstance(eos_token_id, int) else eos_token_id
+        # Only earlier completion tokens can invalidate the current token.
+        previous = ids[:, plen:-1]
+        ended = previous.new_zeros(previous.shape, dtype=bool)
+        for token in stops:
+            ended |= previous == token
+        mask[:, plen + 1:] = ended.cumsum(dim=1) == 0
+    return mask
+
+
+def _pad_generations(chunks, prompt_mask, eos_token_id, pad_token_id):
+    import torch
+
+    max_len = max(chunk.shape[1] for chunk in chunks)
+    masks = [
+        _generation_mask(chunk, prompt_mask, eos_token_id)
+        for chunk in chunks
+    ]
+
+    def pad_chunks(rows, value):
+        return torch.cat([
+            torch.nn.functional.pad(row, (0, max_len - row.shape[1]), value=value)
+            for row in rows
+        ], dim=0)
+
+    gen = pad_chunks(chunks, pad_token_id)
+    attn = pad_chunks(masks, 0)
+    return gen, attn
+
+
+def _seq_logprob(model, ids, attn, prompt_len):
+    import torch
+
+    out = model(input_ids=ids, attention_mask=attn)
+    logp = torch.log_softmax(out.logits[:, :-1, :], dim=-1)
+    gathered = logp.gather(-1, ids[:, 1:].unsqueeze(-1)).squeeze(-1)
+    mask = attn[:, 1:].float().clone()
+    mask[:, : prompt_len - 1] = 0.0
+    return (gathered * mask).sum(dim=1)
+
 class GRPOTrainer:
     """Reference GRPO loop. Structurally complete and reviewable; validate on a GPU before trusting
     the numbers (Milestone M2). Kept import-clean without torch so the package always loads."""
@@ -214,14 +264,6 @@ class GRPOTrainer:
             "model_revision_resolved": resolved_revision,
         }
 
-        def seq_logprob(model, ids, attn, prompt_len):
-            out = model(input_ids=ids, attention_mask=attn)
-            logp = torch.log_softmax(out.logits[:, :-1, :], dim=-1)
-            gathered = logp.gather(-1, ids[:, 1:].unsqueeze(-1)).squeeze(-1)
-            mask = attn[:, 1:].float().clone()
-            mask[:, : prompt_len - 1] = 0.0
-            return (gathered * mask).sum(dim=1)
-
         if monitor is not None and self.eval_prompts:
             ev = {"frame_type": "evaluation", "step": 0, **self._evaluate(policy, tok)}
             self.evaluations.append(ev)
@@ -248,16 +290,11 @@ class GRPOTrainer:
                         max_new_tokens=self.cfg.max_new_tokens,
                         pad_token_id=tok.pad_token_id,
                     ))
-                max_len = max(chunk.shape[1] for chunk in chunks)
-                padded = [
-                    torch.nn.functional.pad(
-                        chunk, (0, max_len - chunk.shape[1]), value=tok.pad_token_id
-                    )
-                    for chunk in chunks
-                ]
-                gen = torch.cat(padded, dim=0)
+                gen, attn = _pad_generations(
+                    chunks, enc["attention_mask"], policy.generation_config.eos_token_id,
+                    tok.pad_token_id,
+                )
                 policy.train()
-            attn = (gen != tok.pad_token_id).long()
             comps = [tok.decode(g[plen:], skip_special_tokens=True) for g in gen]
             answers = [self.judge_fn(prompt, c) for c in comps]
             rewards = np.array([self.reward.reward(a) for a in answers], dtype=float)
@@ -274,8 +311,8 @@ class GRPOTrainer:
                 attn_chunk = attn[start:end]
                 adv_chunk = adv[start:end]
                 with torch.no_grad():
-                    logp_ref = seq_logprob(ref, ids_chunk, attn_chunk, plen)
-                logp_new = seq_logprob(policy, ids_chunk, attn_chunk, plen)
+                    logp_ref = _seq_logprob(ref, ids_chunk, attn_chunk, plen)
+                logp_new = _seq_logprob(policy, ids_chunk, attn_chunk, plen)
                 logp_old = logp_new.detach()
                 ratio = torch.exp(logp_new - logp_old)
                 surr = torch.min(
