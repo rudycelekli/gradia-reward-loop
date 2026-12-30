@@ -42,6 +42,8 @@ def frontier(betas=None, seeds=range(300), n_actions=12, hack_gap=1.3, noise=0.1
     """For each optimization pressure beta, average over reward-model draws: KL, true reward, P(hack)."""
     if betas is None:
         betas = np.geomspace(2.0, 0.03, 24)
+    betas = list(betas)
+    seeds = tuple(seeds)
     kls, trues, los, his, hackp = [], [], [], [], []
     for b in betas:
         kk, tt, hh = [], [], []

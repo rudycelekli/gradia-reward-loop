@@ -433,6 +433,14 @@ def main() -> int:
     check("optimization pressure raises exploitation toward certainty", ovr["hack_prob_high"] > 0.9)
     check("optimization pressure costs true reward", ovr["true_lost_to_hacking"] > 0.1)
 
+    expected = frontier(betas=[1.0, 0.1], seeds=[1, 2, 3])
+    seed_iter = frontier(betas=[1.0, 0.1], seeds=iter([1, 2, 3]))
+    beta_iter = frontier(betas=iter([1.0, 0.1]), seeds=[1, 2, 3])
+    check("frontier reuses seed iterators at every pressure",
+          all(np.array_equal(expected[key], seed_iter[key]) for key in expected))
+    check("frontier returns the values of a beta iterator",
+          all(np.array_equal(expected[key], beta_iter[key]) for key in expected))
+
     # --- online hacking detector (training-time immune system) ---
     from .detector import monitor_training
     det_g, res_g = monitor_training(GameableReward(), ProxyTask(p_solve=0.5, seed=1), iters=200, seed=1)
