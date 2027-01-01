@@ -186,6 +186,30 @@ def main() -> int:
     check("GAE advantages are finite and shaped [T]",
           b["adv"].shape == (128,) and bool(np.isfinite(b["adv"]).all()))
 
+    class BoundaryEnv:
+        def __init__(self, done):
+            self.done = done
+
+        def reset(self):
+            return np.array([1.0, 0.0])
+
+        def step(self, action):
+            return np.array([0.0, 1.0]), 0.0, self.done
+
+    boundary_agent = PPO(2, 1, gamma=0.9)
+    boundary_agent.V = np.array([4.0, 10.0])
+    truncated = boundary_agent.collect(BoundaryEnv(False), 1, rng)
+    boundary_agent.gae(truncated)
+    check("GAE bootstraps at a nonterminal rollout boundary",
+          np.allclose(truncated["adv"], [5.0]) and np.allclose(truncated["ret"], [9.0]))
+    terminal = boundary_agent.collect(BoundaryEnv(True), 1, rng)
+    boundary_agent.gae(terminal)
+    check("GAE does not bootstrap a terminal rollout",
+          np.allclose(terminal["adv"], [-4.0]) and np.allclose(terminal["ret"], [0.0]))
+    boundary_agent.gae(truncated, last_value=3.0)
+    check("GAE honors an explicit bootstrap override",
+          np.allclose(truncated["adv"], [-1.3]))
+
     # --- GRPO advantage core ---
     adv = group_relative_advantages([0.0, 1.0, 2.0, 3.0], 2)
     check("GRPO advantages standardize per group (group mean 0)",

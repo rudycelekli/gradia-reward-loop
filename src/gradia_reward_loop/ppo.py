@@ -61,10 +61,15 @@ class PPO:
             phis.append(obs); acts.append(a); logps.append(logp)
             rews.append(r); vals.append(v); dones.append(float(done))
             obs = env.reset() if done else nobs
+        # A rollout may end mid-episode. Bootstrap from the successor, not zero.
+        last_value = float(self.value(obs[None])[0]) if dones and not dones[-1] else 0.0
         return dict(phi=np.array(phis), a=np.array(acts), logp_old=np.array(logps),
-                    rew=np.array(rews), val=np.array(vals), done=np.array(dones))
+                    rew=np.array(rews), val=np.array(vals), done=np.array(dones),
+                    last_value=last_value)
 
-    def gae(self, b: dict, last_value: float = 0.0) -> dict:
+    def gae(self, b: dict, last_value: float | None = None) -> dict:
+        if last_value is None:
+            last_value = b.get("last_value", 0.0)
         rew, val, done = b["rew"], b["val"], b["done"]
         T = len(rew)
         adv = np.zeros(T)
